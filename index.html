@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>С Днём Рождения, Мама!</title>
+<style>
+  :root { --rose:#c8547c; --cream:#fffaf7; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:#05040a; overflow:hidden;
+              font-family:"Segoe UI","Segoe UI Semibold",system-ui,sans-serif; }
+  #stage { position:fixed; inset:0; overflow:hidden; }
+  video#vid { position:absolute; inset:0; width:100%; height:100%; object-fit:cover;
+              opacity:0; transition:opacity 1.2s ease; will-change:opacity; }
+  canvas#fx { position:absolute; inset:0; width:100%; height:100%; }
+  #hint { position:absolute; left:50%; bottom:17%; transform:translateX(-50%);
+          color:#f6dfe9; letter-spacing:.22em; text-transform:uppercase;
+          font-size:clamp(11px,1.4vw,15px); opacity:0; transition:opacity .9s ease;
+          text-shadow:0 0 22px rgba(255,180,215,.65); pointer-events:none; white-space:nowrap; }
+  #hint.on { opacity:.92; animation:pulse 2.6s ease-in-out infinite; }
+  @keyframes pulse { 0%,100%{opacity:.55} 50%{opacity:.95} }
+  #again { position:absolute; left:50%; bottom:8%; transform:translateX(-50%) translateY(14px);
+           padding:13px 30px; border-radius:100px; border:1px solid rgba(200,84,124,.35);
+           background:rgba(255,255,255,.72); color:var(--rose); font-size:15px; letter-spacing:.08em;
+           cursor:pointer; opacity:0; pointer-events:none; transition:opacity .8s ease, transform .8s ease;
+           backdrop-filter:blur(6px); box-shadow:0 10px 40px rgba(190,110,150,.28); }
+  #again.on { opacity:1; pointer-events:auto; transform:translateX(-50%) translateY(0); }
+  #again:hover { background:#fff; }
+  #snd { position:absolute; right:18px; top:16px; width:38px; height:38px; border-radius:50%;
+         border:1px solid rgba(255,255,255,.22); background:rgba(255,255,255,.10);
+         color:#ffe6f0; font-size:15px; cursor:pointer; opacity:0; transition:opacity .6s ease; }
+  #snd.on { opacity:.55; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="vid" playsinline webkit-playsinline muted preload="auto">
+    <source src="assets/video.mp4" type="video/mp4">
+  </video>
+  <canvas id="fx"></canvas>
+  <div id="hint">нажми, чтобы расцвести</div>
+  <button id="snd" title="звук">♪</button>
+  <button id="again">ещё раз ♥</button>
+</div>
+<audio id="music" src="assets/music.mp3" preload="auto"></audio>
+
+<script>
+(() => {
+'use strict';
+
+const stage = document.getElementById('stage');
+const fx    = document.getElementById('fx');
+const ctx   = fx.getContext('2d');
+const vid   = document.getElementById('vid');
+const music = document.getElementById('music');
+const hint  = document.getElementById('hint');
+const again = document.getElementById('again');
+const snd   = document.getElementById('snd');
+
+let W = 0, H = 0, DPR = 1;
+const TAU = Math.PI * 2;
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const smooth = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+const easeIO = x => { x = clamp(x, 0, 1); return x < .5 ? 4*x*x*x : 1 - Math.pow(-2*x+2, 3)/2; };
+const lerp = (a, b, k) => a + (b - a) * k;
+
+/* ------------------------------------------------ палитры */
+const PAL = ['#ffc7de','#ffd9ea','#f3d1ff','#e7d8ff','#ffe2bd','#fff3d1','#ffbac7','#f0cdff'];
+const TEXT_PAL = ['#d9628c','#e87aa0','#f292b4','#de6f97','#f4a8c2','#f0a878'];
+const LEAF = '#8ab98e';
+const STEM = '#89b28d';
+
+/* ------------------------------------------------ атлас лепестков */
+function petalSprite(color, px, wRatio, vein) {
+  const c = document.createElement('canvas');
+  c.width = c.height = px;
+  const x = c.getContext('2d');
+  const cx = px / 2, top = px * 0.03, bot = px * 0.97, hw = px * wRatio / 2;
+  const len = bot - top;
+  x.beginPath();
+  x.moveTo(cx, top);
+  x.bezierCurveTo(cx - hw * 1.02, top + len * 0.10, cx - hw, top + len * 0.70, cx, bot);
+  x.bezierCurveTo(cx + hw, top + len * 0.70, cx + hw * 1.02, top + len * 0.10, cx, top);
+  const g = x.createLinearGradient(0, top, 0, bot);
+  g.addColorStop(0.0, mix(color, '#ffffff', 0.34));
+  g.addColorStop(0.35, mix(color, '#ffffff', 0.10));
+  g.addColorStop(0.85, color);
+  g.addColorStop(1.0, mix(color, '#7a4a63', 0.30));
+  x.fillStyle = g;
+  x.fill();
+  // прожилка
+  x.globalAlpha = vein;
+  x.strokeStyle = mix(color, '#8a4a66', .55);
+  x.lineWidth = Math.max(1, px * 0.008);
+  x.beginPath();
+  x.moveTo(cx, top + len * 0.16);
+  x.quadraticCurveTo(cx, top + len * 0.6, cx, bot - len * 0.04);
+  x.stroke();
+  x.globalAlpha = 1;
+  return c;
+}
+function mix(a, b, k) {
+  const pa = hex(a), pb = hex(b);
+  return 'rgb(' + Math.round(lerp(pa[0], pb[0], k)) + ',' +
+         Math.round(lerp(pa[1], pb[1], k)) + ',' + Math.round(lerp(pa[2], pb[2], k)) + ')';
+}
+function hex(h) {
+  h = h.replace('#', '');
+  return [parseInt(h.slice(0,2),16), parseInt(h.slice(2,4),16), parseInt(h.slice(4,6),16)];
+}
+
+const ROT_BINS = 16;
+let ATLAS = null;
+function buildAtlas() {
+  const px = 128;
+  const colors = PAL.concat([LEAF], TEXT_PAL);
+  ATLAS = colors.map((col, ci) => {
+    const isLeaf = (ci === PAL.length);
+    const base = petalSprite(col, px, isLeaf ? 0.46 : 0.56, isLeaf ? 0.55 : 0.18);
+    const bins = [];
+    for (let b = 0; b < ROT_BINS; b++) {
+      const c = document.createElement('canvas');
+      c.width = c.height = px;
+      const x = c.getContext('2d');
+      x.translate(px/2, px/2);
+      x.rotate(-(b / ROT_BINS) * TAU);
+      x.drawImage(base, -px/2, -px/2);
+      bins.push(c);
+    }
+    return bins;
+  });
+}
+const LEAF_IDX = PAL.length;
+const TEXT_IDX = PAL.length + 1;
+
+function drawPetal(ci, size, rot, cx, cy, alpha) {
+  const bins = ATLAS[ci];
+  const b = ((Math.round(rot / (360 / ROT_BINS)) % ROT_BINS) + ROT_BINS) % ROT_BINS;
+  const s = bins[b];
+  if (alpha !== undefined && alpha < 0.99) ctx.globalAlpha = alpha;
+  ctx.drawImage(s, cx - size/2, cy - size/2, size, size);
+  if (alpha !== undefined && alpha < 0.99) ctx.globalAlpha = 1;
+}
+
+/* ------------------------------------------------ размеры */
+function resize() {
+  DPR = Math.min(2, window.devicePixelRatio || 1);
+  W = fx.clientWidth || window.innerWidth;
+  H = fx.clientHeight || window.innerHeight;
+  fx.width = Math.round(W * DPR);
+  fx.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  geometry();
+}
+
+/* ------------------------------------------------ сцена ростка */
+let G = {};
+function geometry() {
+  G.cx = W * 0.5;
+  G.baseY = H * 1.02;
+  G.topY = H * 0.50;
+  G.f1 = Math.round(Math.min(H * 0.095, W * 0.072));
+  G.f2 = Math.round(G.f1 * 1.45);
+}
+
+/* ------------------------------------------------ лепестки-частицы */
+let burst = [], falling = [], textPetals = [], sparks = [];
+const NB = 230;
+
+function initBurst() {
+  burst = [];
+  for (let i = 0; i < NB; i++) {
+    const a = rand(0, TAU);
+    burst.push({
+      a, sp: rand(160, 620), delay: rand(0, 0.5),
+      size: rand(18, 40), col: (Math.random() * PAL.length) | 0,
+      rot: rand(0, 360), rotv: rand(-150, 150),
+      sway: rand(0, TAU), swf: rand(0.5, 1.5)
+    });
+  }
+}
+function initFalling() {
+  falling = [];
+  for (let i = 0; i < 28; i++) {
+    falling.push({
+      x: rand(0, W), y: rand(-H, H), sp: rand(14, 34), size: rand(16, 34),
+      col: (Math.random() * PAL.length) | 0, rot: rand(0, 360), rotv: rand(-16, 16),
+      amp: rand(16, 46), sv: rand(20, 60), ph: rand(0, TAU), al: rand(0.30, 0.62)
+    });
+  }
+}
+
+/* ------------------------------------------------ текст финала */
+let TEXT = { pts: [], step: 12, ready: false };
+function sampleText() {
+  const off = document.createElement('canvas');
+  off.width = Math.round(W); off.height = Math.round(H);
+  const c = off.getContext('2d', { willReadFrequently: true });
+  c.fillStyle = '#fff';
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  const line1 = 'С Днём Рождения,';
+  const line2 = 'Мама!';
+  const y1 = H * 0.44, y2 = H * 0.60;
+  c.font = `600 ${G.f1}px "Segoe Script","Brush Script MT","Comic Sans MS",cursive`;
+  c.fillText(line1, W / 2, y1);
+  c.font = `600 ${G.f2}px "Segoe Script","Brush Script MT","Comic Sans MS",cursive`;
+  c.fillText(line2, W / 2, y2);
+
+  const step = Math.max(11, Math.round(H / 54));
+  const data = c.getImageData(0, 0, off.width, off.height).data;
+  const pts = [];
+  for (let y = 0; y < off.height; y += step) {
+    for (let x = 0; x < off.width; x += step) {
+      if (data[(y * off.width + x) * 4 + 3] > 130) pts.push([x, y]);
+      if (pts.length > 620) { y = off.height; break; }
+    }
+  }
+  TEXT = { pts, step, ready: pts.length > 20, y1, y2 };
+}
+
+function initTextPetals() {
+  textPetals = [];
+  const n = TEXT.pts.length;
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, TAU), r = rand(0.55, 1.25);
+    const sx = W/2 + Math.cos(a) * W * r;
+    const sy = H/2 + Math.sin(a) * H * r;
+    const [tx, ty] = TEXT.pts[i];
+    textPetals.push({
+      sx, sy, tx, ty,
+      cx: lerp(sx, tx, .5) + rand(-W*.12, W*.12),
+      cy: lerp(sy, ty, .5) + rand(-H*.12, H*.12),
+      delay: rand(0, 0.85), dur: rand(1.5, 2.1),
+      size: TEXT.step * rand(2.0, 2.5),
+      col: TEXT_IDX + ((Math.random() * TEXT_PAL.length) | 0),
+      rot: rand(0, 360), sw: rand(0, TAU)
+    });
+  }
+}
+
+/* ------------------------------------------------ фазовая машина */
+const PH = { IDLE: 0, BLOOM: 1, VIDEO: 2, FINALE: 3, DONE: 4 };
+let phase = PH.IDLE;
+let tPhase = 0;          // время внутри фазы
+let tAll = 0;            // общее время
+let burstT0 = 0;         // момент взрыва
+let last = performance.now();
+let videoReady = false;
+
+/* росток */
+function drawSprout(t) {
+  const grow  = smooth((t - 0.55) / 1.7);
+  const leaf  = smooth((t - 1.25) / 1.1);
+  const budK  = smooth((t - 2.25) / 1.25);
+  const bloom = smooth((t - 3.55) / 0.75);
+  const cx = G.cx;
+  if (grow <= 0.002) {
+    // светящееся семечко
+    const r = 5 + Math.sin(t * 2.5) * 1.6 + smooth(t / 1.2) * 6;
+    const g = ctx.createRadialGradient(cx, G.baseY - 8, 0, cx, G.baseY - 8, r * 7);
+    g.addColorStop(0, 'rgba(255,225,240,.95)');
+    g.addColorStop(.35, 'rgba(226,170,225,.35)');
+    g.addColorStop(1, 'rgba(160,110,180,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(cx, G.baseY - 8, r * 7, 0, TAU); ctx.fill();
+    return;
+  }
+  const sway = Math.sin(t * 1.1) * H * 0.016 * grow;
+  const N = 46, pts = [];
+  for (let i = 0; i <= N; i++) {
+    const k = i / N;
+    const y = lerp(G.baseY, G.topY, grow * k + 0);
+    const ky = lerp(G.baseY, G.topY, grow);
+    const yy = lerp(G.baseY, ky, k);
+    const x = cx + sway * Math.pow(k, 2.2) + Math.sin(k * 2.6 + t) * H * 0.005 * k;
+    pts.push([x, yy]);
+  }
+  // стебель
+  ctx.beginPath();
+  const left = [], right = [];
+  for (let i = 0; i <= N; i++) {
+    const k = i / N;
+    const w = lerp(H * 0.011, H * 0.0048, k) * (0.35 + 0.65 * grow);
+    const [x, y] = pts[i];
+    const [nx2, ny2] = pts[Math.min(i + 1, N)];
+    let dx = nx2 - x, dy = ny2 - y;
+    const l = Math.hypot(dx, dy) || 1;
+    dx /= l; dy /= l;
+    left.push([x - dy * w, y + dx * w]);
+    right.push([x + dy * w, y - dx * w]);
+  }
+  ctx.moveTo(left[0][0], left[0][1]);
+  for (const p of left) ctx.lineTo(p[0], p[1]);
+  for (let i = right.length - 1; i >= 0; i--) ctx.lineTo(right[i][0], right[i][1]);
+  ctx.closePath();
+  ctx.fillStyle = STEM;
+  ctx.fill();
+
+  // листья
+  const leaves = [[0.34, 1.0, 205], [0.60, 0.84, -30], [0.84, 0.60, 200]];
+  for (const [at, sc, ang] of leaves) {
+    if (leaf <= 0.02) break;
+    const [x, y] = pts[Math.round(at * N)];
+    const size = H * 0.185 * sc * leaf;
+    const a = ang * Math.PI / 180;
+    drawPetal(LEAF_IDX, size, -ang - 90,
+              x + Math.cos(a) * size * 0.34, y + Math.sin(a) * size * 0.34);
+  }
+  // бутон / цветок
+  const [tipX, tipY] = pts[N];
+  if (budK > 0.02) {
+    if (bloom > 0.05) {
+      const r = H * 0.017;
+      const g = ctx.createRadialGradient(tipX, tipY, 0, tipX, tipY, r);
+      g.addColorStop(0, '#fff3c4'); g.addColorStop(1, '#ffd98e');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(tipX, tipY, r, 0, TAU); ctx.fill();
+    }
+    for (let i = 0; i < 8; i++) {
+      const a = TAU * i / 8 + 0.32;
+      const rad = lerp(6, H * 0.055, bloom);
+      const size = lerp(H * 0.074, H * 0.112, bloom) * budK;
+      drawPetal((i + 2) % PAL.length, size, -(a * 180 / Math.PI) + 90,
+                tipX + Math.cos(a) * rad, tipY + Math.sin(a) * rad * 0.92);
+    }
+  }
+}
+
+/* пастельная заливка после взрыва */
+function drawWash(k) {
+  if (k <= 0) return;
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, 'rgba(253,241,249,' + k + ')');
+  g.addColorStop(1, 'rgba(255,249,240,' + k + ')');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+function glow(x, y, r, color, a) {
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, color.replace('A', a));
+  g.addColorStop(1, color.replace('A', 0));
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+}
+
+/* ------------------------------------------------ цикл */
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  tAll += dt;
+  tPhase += dt;
+  ctx.clearRect(0, 0, W, H);
+
+  if (phase === PH.IDLE) {
+    ctx.fillStyle = 'rgba(5,4,10,1)';
+    ctx.fillRect(0, 0, W, H);
+    glow(G.cx, G.baseY - H * 0.02, H * (0.16 + Math.sin(tAll * 1.6) * 0.02),
+         'rgba(150,105,175,A)', 0.5);
+    const r = H * (0.006 + Math.sin(tAll * 2.2) * 0.0016);
+    glow(G.cx, G.baseY - H * 0.03, r * 12, 'rgba(255,225,240,A)', 0.95);
+    requestAnimationFrame(frame);
+    return;
+  }
+
+  if (phase === PH.BLOOM) {
+    const t = tPhase;
+    ctx.fillStyle = 'rgba(5,4,10,1)';
+    ctx.fillRect(0, 0, W, H);
+    glow(G.cx, G.baseY - H * 0.06, H * (0.10 + smooth(t / 2) * 0.22), 'rgba(150,105,175,A)', 0.55);
+    const washK = burstT0 > 0 ? Math.pow(smooth((t - burstT0) / 0.45), 0.7) : 0;
+    drawWash(washK);
+    drawSprout(t);
+    drawBurst(t);
+    if (burstT0 > 0 && t > burstT0) {
+      const fl = Math.pow(Math.max(0, 1 - (t - burstT0) / 1.5), 2);
+      if (fl > 0.01) {
+        ctx.fillStyle = 'rgba(255,231,244,' + (0.75 * fl) + ')';
+        ctx.fillRect(0, 0, W, H);
+      }
+    }
+    if (t > 4.05 && burstT0 === 0) burstT0 = t;
+    if (t > 5.35) startVideoPhase();
+    requestAnimationFrame(frame);
+    return;
+  }
+
+  if (phase === PH.VIDEO) {
+    // над видео только редкие падающие лепестки
+    drawFalling(dt, 1);
+    if (Math.random() < 0.5) sparks.push({ x: rand(0, W), y: rand(0, H), r: rand(1, 2.6), a: 0.9, ph: rand(0, TAU) });
+    drawSparks(dt);
+    requestAnimationFrame(frame);
+    return;
+  }
+
+  if (phase === PH.FINALE || phase === PH.DONE) {
+    const t = tPhase;
+    // вуаль поверх видео
+    const k = smooth(t / 1.1);
+    drawWash(k * 0.93);
+    glow(W/2, H*0.5, Math.max(W, H) * 0.5, 'rgba(255,232,242,A)', 0.35 * k);
+    drawTextPetals(t);
+    drawFalling(dt, 1 - k * 0.6);
+    // «проявление» текста
+    const kt = smooth((t - 2.95) / 1.6);
+    if (kt > 0.01) drawFinalText(kt);
+    if (t > 3.4 && !again.classList.contains('on')) {
+      again.classList.add('on');
+      snd.classList.add('on');
+    }
+    if (t > 3.4) {
+      const f = smooth((t - 3.4) / 2.2);
+      drawSparks(dt, 1);
+    }
+    requestAnimationFrame(frame);
+    return;
+  }
+  requestAnimationFrame(frame);
+}
+
+function drawBurst(t) {
+  if (burstT0 === 0) return;
+  for (const p of burst) {
+    const dt = t - burstT0 - p.delay;
+    if (dt < 0) continue;
+    const k = 1.9;
+    const dist = p.sp * (1 - Math.exp(-k * dt)) / k;
+    let x = G.cx + Math.cos(p.a) * dist * 1.35;
+    let y = H * 0.44 + Math.sin(p.a) * dist * 0.8 + 26 * dt * dt;
+    x += Math.sin(t * p.swf + p.sway) * (10 + 7 * Math.min(dt, 4));
+    y += Math.cos(t * p.swf * 0.8 + p.sway) * 8;
+    const al = clamp(dt / 0.2, 0, 1) * clamp(1 - (t - burstT0 - 1.4) / 1.8, 0, 1);
+    drawPetal(p.col, p.size, p.rot + p.rotv * dt, x, y, al);
+  }
+}
+
+function drawFalling(dt, alphaMul) {
+  for (const p of falling) {
+    p.y += p.sp * dt;
+    p.rot += p.rotv * dt;
+    if (p.y > H + 60) { p.y = -60; p.x = rand(0, W); }
+    const x = p.x + Math.sin(tAll * 0.6 + p.ph) * p.amp;
+    drawPetal(p.col, p.size, p.rot, x, p.y, p.al * alphaMul);
+  }
+}
+
+function drawSparks(dt, full) {
+  for (const s of sparks) {
+    s.ph += dt * 2;
+    ctx.globalAlpha = 0.28 + 0.28 * Math.sin(s.ph);
+    ctx.fillStyle = '#fff0c4';
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, TAU); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  if (sparks.length > 120) sparks.splice(0, sparks.length - 120);
+}
+
+function drawTextPetals(t) {
+  if (!TEXT.ready) return;
+  for (const p of textPetals) {
+    const d = (t - 0.1 - p.delay) / p.dur;
+    if (d <= 0) continue;
+    const k = easeIO(Math.min(d, 1));
+    let x = (1-k)*(1-k)*p.sx + 2*(1-k)*k*p.cx + k*k*p.tx;
+    let y = (1-k)*(1-k)*p.sy + 2*(1-k)*k*p.cy + k*k*p.ty;
+    if (d >= 1) {
+      const w = t - (0.1 + p.delay + p.dur);
+      x += Math.sin(w * 1.5 + p.sw) * 1.6;
+      y += Math.cos(w * 1.3 + p.sw) * 1.6;
+    }
+    drawPetal(p.col, p.size, p.rot + (1 - k) * 200, x, y);
+  }
+}
+
+function drawFinalText(k) {
+  ctx.save();
+  ctx.globalAlpha = k;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const line1 = 'С Днём Рождения,';
+  const line2 = 'Мама!';
+  ctx.shadowColor = 'rgba(255,255,255,.8)';
+  ctx.shadowBlur = H * 0.022;
+  ctx.fillStyle = '#c8547c';
+  ctx.font = `600 ${G.f1}px "Segoe Script","Brush Script MT","Comic Sans MS",cursive`;
+  ctx.fillText(line1, W/2, TEXT.y1);
+  ctx.font = `600 ${G.f2}px "Segoe Script","Brush Script MT","Comic Sans MS",cursive`;
+  ctx.fillText(line2, W/2, TEXT.y2);
+  ctx.shadowBlur = H * 0.008;
+  ctx.fillStyle = 'rgba(166,106,132,.95)';
+  ctx.font = `italic ${Math.round(G.f1 * 0.46)}px Georgia,"Times New Roman",serif`;
+  ctx.fillText('с любовью', W/2, TEXT.y2 + G.f2 * 0.72);
+  ctx.restore();
+}
+
+/* ------------------------------------------------ фазы */
+function startBloom() {
+  initBurst(); initFalling(); sparks = [];
+  burstT0 = 0;
+  phase = PH.BLOOM; tPhase = 0;
+  hint.classList.remove('on');
+  try { music.currentTime = 0; music.volume = 0.9; music.play().catch(() => {}); } catch (e) {}
+}
+
+function startVideoPhase() {
+  phase = PH.VIDEO; tPhase = 0;
+  if (videoReady) {
+    vid.style.opacity = '1';
+    try {
+      vid.currentTime = 7.05;
+      vid.play().catch(() => {});
+    } catch (e) {}
+  }
+}
+
+function startFinale() {
+  if (phase === PH.FINALE || phase === PH.DONE) return;
+  phase = PH.FINALE; tPhase = 0;
+  vid.style.opacity = '0';
+  setTimeout(() => { try { vid.pause(); } catch (e) {} }, 1200);
+  initTextPetals();
+  initFalling();
+}
+
+/* ------------------------------------------------ события */
+stage.addEventListener('click', () => {
+  if (phase === PH.IDLE) startBloom();
+});
+again.addEventListener('click', ev => {
+  ev.stopPropagation();
+  again.classList.remove('on');
+  vid.pause();
+  vid.style.opacity = '0';
+  phase = PH.IDLE; tPhase = 0; tAll = 0;
+  hint.classList.add('on');
+  sparks = [];
+});
+snd.addEventListener('click', ev => {
+  ev.stopPropagation();
+  music.muted = !music.muted;
+  snd.textContent = music.muted ? '✕' : '♪';
+});
+
+vid.addEventListener('ended', startFinale);
+vid.addEventListener('error', () => { videoReady = false; });
+vid.addEventListener('loadedmetadata', () => { videoReady = true; });
+if (vid.readyState >= 1) videoReady = true;
+
+music.addEventListener('ended', () => {});
+
+/* страховка: если видео не проигралось — финал по таймеру */
+setInterval(() => {
+  if (phase === PH.VIDEO) {
+    const stuck = !vid.duration || Number.isNaN(vid.duration);
+    if (stuck && tPhase > 30) startFinale();
+  }
+}, 1000);
+
+window.addEventListener('resize', () => { resize(); if (phase >= PH.FINALE) { sampleText(); initTextPetals(); } });
+
+/* ------------------------------------------------ запуск */
+buildAtlas();
+resize();
+sampleText();
+hint.classList.add('on');
+requestAnimationFrame(frame);
+
+// авто-старт для проверки/демо: index.html?auto=1&skip=<сек>
+const Q = new URLSearchParams(location.search);
+if (Q.has('auto')) setTimeout(() => {
+  stage.click();
+  const skip = parseFloat(Q.get('skip') || '0');
+  if (skip > 0 && videoReady) {
+    startVideoPhase();
+    try { vid.currentTime = 7.05 + skip; } catch (e) {}
+  }
+}, 350);
+})();
+</script>
+</body>
+</html>
